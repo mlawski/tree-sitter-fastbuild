@@ -8,7 +8,13 @@ let precedence = {
 };
 
 function preprocessor($, name, ...args) {
-  return seq(alias(seq("#", name), "#" + name), ...args, $._preprocessor_end);
+  // "#" at prec(-2) so string content (prec -1) wins inside strings —
+  // see the ladder below.
+  return seq(
+    alias(seq(token(prec(-2, "#")), name), "#" + name),
+    ...args,
+    $._preprocessor_end,
+  );
 }
 
 function repeat_inside(braces, rule) {
@@ -51,15 +57,33 @@ module.exports = grammar({
 
   rules: {
     source_file: ($) => repeat(seq($.statement, optional(","))),
-    _whitespace: (_) => token(/[\s\u00A0\uFEFF\u3000]+/),
+    // Lexical-precedence ladder (tree-sitter resolves ties by: context >
+    // precedence > match length > String-over-RegExp specificity > rule
+    // order): extras & "#" -2, string content -1, decimal/identifier 0,
+    // placeholder args 2. Preserves the old quotes-beat-extras ordering
+    // while letting `decimal` outrank string content after a `%`.
+    _whitespace: (_) => token(prec(-2, /[\s\u00A0\uFEFF\u3000]+/)),
     // http://stackoverflow.com/questions/13014947/regex-to-match-a-c-style-multiline-comment/36328890#36328890
-    comment: (_) => token(choice(/;.*/, /\/\/.*/)),
-    _newline: (_) => token(/\r?\n/),
-    decimal: (_) => token(/[\d_]+/),
+    comment: (_) => token(prec(-2, choice(/;.*/, /\/\/.*/))),
+    _newline: (_) => token(prec(-2, /\r?\n/)),
     filename: (_) => token(/[\/\.\w\- ]+/),
+    // Leading `+`/`-` of concatenate/subtract. prec(101) keeps compound
+    // continuation greedy (a `+`/`-` line extends an open compound instead
+    // of starting unnamed_modification). Separate rules so the operator is
+    // not erased; aliased to anonymous "+" / "-" at the use sites.
+    plus: (_) => token(prec(101, "+")),
+    minus: (_) => token(prec(101, "-")),
+    // `%@`/`%*` arguments: prec(2) beats string content (prec -1) after `%`.
+    placeholder_at: (_) => token(prec(2, "@")),
+    placeholder_star: (_) => token(prec(2, "*")),
+    // prec(-1): beats extras/# (-2) inside strings, loses to placeholder
+    // arguments (decimal 0, @/* 2) so `%12` keeps its argument.
+    single_quoted: (_) => token.immediate(prec(-1, /[^^$%']+?/)),
+    double_quoted: (_) => token.immediate(prec(-1, /[^^$%"]+?/)),
+    // prec(0) on purpose: a higher prec would beat the longer `identifier`
+    // match of `__WINDOWS__`. Kept before `identifier` for `[_\d]+` ties.
+    decimal: (_) => token(/[\d_]+/),
     identifier: (_) => token(/[a-zA-Z_][\w_]*/),
-    single_quoted: (_) => token.immediate(prec(1, /[^^$%']+?/)),
-    double_quoted: (_) => token.immediate(prec(1, /[^^$%"]+?/)),
     escape_sequence: (_) => token.immediate(/\^./),
     string: ($) =>
       choice(
@@ -82,11 +106,30 @@ module.exports = grammar({
       ),
     interpolation: ($) =>
       seq(token.immediate("$"), field("variable", $.identifier), "$"),
+    // Argument is optional: fbuild special-cases only `^` and `$Name$`, so
+    // a bare `%` (e.g. `-DFOO=%PATH%`) is literal text.
     placeholder: ($) =>
-      seq(token.immediate("%"), field("argument", choice($.decimal, "@", "*"))),
+      seq(
+        token.immediate("%"),
+        optional(
+          field(
+            "argument",
+            choice(
+              $.decimal,
+              alias($.placeholder_at, "@"),
+              alias($.placeholder_star, "*"),
+            ),
+          ),
+        ),
+      ),
 
     unknown: ($) =>
-      seq("#", $.identifier, optional(field("arguments", $.message)), $._preprocessor_end),
+      seq(
+        token(prec(-2, "#")),
+        $.identifier,
+        optional(field("arguments", $.message)),
+        $._preprocessor_end,
+      ),
     define: ($) => preprocessor($, "define", field("variable", $.identifier)),
     undef: ($) => preprocessor($, "undef", field("variable", $.identifier)),
     import: ($) => preprocessor($, "import", field("variable", $.identifier)),
@@ -180,7 +223,8 @@ module.exports = grammar({
         ),
       ),
 
-    statement: ($) => choice($.compound, $.logic, $.expression),
+    statement: ($) =>
+      choice($.compound, $.logic, $.expression, $.unnamed_modification),
 
     expression: ($) =>
       choice(
@@ -197,14 +241,37 @@ module.exports = grammar({
         $.function_definition,
       ),
 
+    // prec.right(100): greedy — a leading `+`/`-` line continues an open
+    // compound instead of starting unnamed_modification, which only applies
+    // after other statements (e.g. after `If( ... ) { ... }`).
     compound: ($) =>
-      seq(
-        field("left", $.usage),
-        repeat1(choice($.assign, $.concatenate, $.subtract)),
+      prec.right(
+        100,
+        seq(
+          field("left", $.usage),
+          repeat1(choice($.assign, $.concatenate, $.subtract)),
+        ),
       ),
     assign: ($) => seq("=", field("right", choice($.expression, $.logic))),
-    concatenate: ($) => seq("+", field("right", choice($.expression, $.logic))),
-    subtract: ($) => seq("-", field("right", choice($.expression, $.logic))),
+    concatenate: ($) =>
+      seq(
+        alias($.plus, "+"),
+        field("right", choice($.expression, $.logic)),
+      ),
+    subtract: ($) =>
+      seq(
+        alias($.minus, "-"),
+        field("right", choice($.expression, $.logic)),
+      ),
+
+    // Bare `+`/`-` statement: appends to / subtracts from the last used
+    // variable (BFFParser::ParseUnnamedVariableModification); valid after
+    // intervening statements too.
+    unnamed_modification: ($) =>
+      seq(
+        choice("+", "-"),
+        field("right", choice($.expression, $.logic)),
+      ),
 
     logic: ($) =>
       seq(field("left", $.expression), repeat1(choice($.and, $.or))),

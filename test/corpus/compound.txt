@@ -13,3 +13,34 @@ Compound
   (subtract (string (double_quoted)))
  )
 )
+
+========
+Unnamed modification after statements
+========
+.MyVar = " first"
+If( __WINDOWS__ ) {
+  .Other = 1
+}
++ " appended"
+- " subtracted"
+-------------
+(source_file
+ (compound
+  left: (usage variable: (identifier))
+  (assign right: (string double_quoted: (double_quoted)))
+ )
+ (call
+  name: (identifier)
+  arguments: (arguments
+   (call name: (identifier))
+  )
+  body: (array
+   (compound
+    left: (usage variable: (identifier))
+    (assign right: (decimal))
+   )
+  )
+ )
+ (unnamed_modification right: (string double_quoted: (double_quoted)))
+ (unnamed_modification right: (string double_quoted: (double_quoted)))
+)

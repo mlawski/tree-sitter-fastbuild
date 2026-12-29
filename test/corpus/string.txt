@@ -44,3 +44,37 @@ String
   placeholder: (placeholder argument: (decimal))
  )
 )
+
+======
+Placeholder arguments and bare percent
+======
+'-DFOO=%PATH%'
+'x %@'
+'y %*'
+'a % b'
+'#if x'
+'; not a comment'
+------
+(source_file
+ (string
+  single_quoted: (single_quoted)
+  placeholder: (placeholder)
+  single_quoted: (single_quoted)
+  placeholder: (placeholder)
+ )
+ (string
+  single_quoted: (single_quoted)
+  placeholder: (placeholder)
+ )
+ (string
+  single_quoted: (single_quoted)
+  placeholder: (placeholder)
+ )
+ (string
+  single_quoted: (single_quoted)
+  placeholder: (placeholder)
+  single_quoted: (single_quoted)
+ )
+ (string single_quoted: (single_quoted))
+ (string single_quoted: (single_quoted))
+)
